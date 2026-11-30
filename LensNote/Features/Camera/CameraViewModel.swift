@@ -59,6 +59,10 @@ final class CameraViewModel: NSObject, ObservableObject {
     /// 레퍼런스 사진에서 추출한 ShotRecipe. 설정되면 라이브 프레임과 비교해 코칭 메시지를 만든다.
     /// nil이면 코칭 비활성 — 기존 Vision/CoreML 힌트만 사용한다.
     @Published private(set) var referenceRecipe: ShotRecipe? = nil
+
+    // MARK: - 구도 일치도 (CompositionMatchEngine)
+    /// 레퍼런스와 현재 프레임의 구도 일치도 점수 (0~1). 레퍼런스 미설정/계산 전이면 nil.
+    @Published private(set) var compositionMatchScore: Double? = nil
     /// 직전 프레임의 라이브 코칭 메시지(원본, 디바운스 전). 레퍼런스 미설정 시 nil.
     private var coachingMessage: String? = nil
 
@@ -84,6 +88,10 @@ final class CameraViewModel: NSObject, ObservableObject {
     private nonisolated(unsafe) let guidanceEngine = CompositionGuidanceEngine()
     // CoreML 실시간 AI 추론 엔진 (MobileNetV2 + DeepLabV3)
     private nonisolated(unsafe) let inferenceEngine = RealTimeInferenceEngine()
+    // 레퍼런스 ↔ 라이브 구도 일치도 엔진 (Vision feature print 거리)
+    private nonisolated(unsafe) let matchEngine = CompositionMatchEngine()
+    // 레퍼런스 feature print 계산 Task (교체/해제 시 취소)
+    private var referencePrintTask: Task<Void, Never>?
     // CoreMotion에서 기기 자세를 받아오는 제공자.
     private nonisolated(unsafe) let devicePoseProvider: DevicePoseProviding
     // 모델 학습/평가를 위한 프레임-가이드 샘플 기록기(JSONL)
@@ -466,17 +474,41 @@ extension CameraViewModel: AVCaptureVideoDataOutputSampleBufferDelegate {
                 self?.applyInferenceOutput(inferenceOutput)
             }
         }
+
+        // 구도 일치도 스코어링 (스로틀·발열 적응·EMA 내장 — 레퍼런스 미설정 시 nil 반환)
+        if let match = matchEngine.score(pixelBuffer: pixelBuffer) {
+            Task { @MainActor [weak self] in
+                self?.compositionMatchScore = match.score
+            }
+        }
     }
 }
 
 extension CameraViewModel {
     /// 레퍼런스 ShotRecipe를 설정/해제한다(Req 1). nil이면 코칭을 즉시 비활성화한다.
+    /// imageData가 있으면 구도 일치도 엔진의 레퍼런스 feature print도 백그라운드에서 준비한다.
     @MainActor
-    func setReferenceRecipe(_ recipe: ShotRecipe?) {
+    func setReference(recipe: ShotRecipe?, imageData: Data?) {
         referenceRecipe = recipe
         if recipe == nil {
             coachingMessage = nil
             updateActiveGuidanceHint()
+        }
+
+        // 구도 일치도 엔진 레퍼런스 갱신 — 진행 중이던 준비 Task는 취소.
+        referencePrintTask?.cancel()
+        referencePrintTask = nil
+        compositionMatchScore = nil
+
+        guard let imageData else {
+            matchEngine.clearReference()
+            return
+        }
+        let engine = matchEngine
+        referencePrintTask = Task.detached(priority: .userInitiated) {
+            // feature print 1회 계산(수십 ms) — 실패 시 엔진이 레퍼런스를 비워 점수가 숨겨진다.
+            if Task.isCancelled { return }
+            engine.setReference(imageData: imageData)
         }
     }
 }

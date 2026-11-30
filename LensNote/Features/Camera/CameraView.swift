@@ -79,6 +79,7 @@ struct CameraView: View {
                     isCapturingPhoto: viewModel.isCapturingPhoto,
                     activeGuidanceHint: viewModel.activeGuidanceHint,
                     referenceImage: selectedReferenceImage,
+                    matchScore: viewModel.compositionMatchScore,
                     onExit: onExit,
                     onCapture: {
                         Task {
@@ -173,7 +174,8 @@ struct CameraView: View {
                     viewModel.preset = preset
                     viewModel.conceptText = "Reference Mood"
                     // Req 1 — 레퍼런스 ShotRecipe를 VM에 전달해 라이브 코칭 활성화.
-                    viewModel.setReferenceRecipe(referenceGeneratedRecipe)
+                    // 이미지 데이터도 함께 전달해 구도 일치도 점수(feature print) 활성화.
+                    viewModel.setReference(recipe: referenceGeneratedRecipe, imageData: referenceImageData)
                     activeSetupSheet = nil
                 }
             )
@@ -274,7 +276,7 @@ struct CameraView: View {
         referenceImageData = nil
         selectedReferenceImage = nil
         referencePickerItem = nil
-        // Req 1 — 레퍼런스 해제 시 라이브 코칭도 비활성화.
-        viewModel.setReferenceRecipe(nil)
+        // Req 1 — 레퍼런스 해제 시 라이브 코칭·구도 일치도 점수도 비활성화.
+        viewModel.setReference(recipe: nil, imageData: nil)
     }
 }

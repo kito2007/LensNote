@@ -22,6 +22,8 @@ struct CameraLiveStepView: View {
     var activeGuidanceHint: String? = nil
     /// 사용자가 고른 레퍼런스 이미지. nil이면 "레퍼런스 고르기" 상태.
     var referenceImage: UIImage? = nil
+    /// 레퍼런스와 현재 프레임의 구도 일치도 (0~1). nil이면 게이지를 숨긴다.
+    var matchScore: Double? = nil
 
     /// 카메라 탭을 벗어나 홈으로 복귀(풀스크린 라이브 뷰에는 dock이 없으므로 별도 복귀 경로).
     let onExit: () -> Void
@@ -177,16 +179,22 @@ struct CameraLiveStepView: View {
                         .scaledToFill()
                         .frame(width: 64, height: 64)
                         .clipShape(Circle())
-                        .overlay(Circle().stroke(LensNoteTheme.Colors.primary, lineWidth: 2))
+                        .overlay(referenceRing)
 
-                    Text("REF")
+                    // 일치도 점수가 있으면 REF 뱃지 대신 퍼센트를 보여준다.
+                    Text(matchScore.map { "\(Int(($0 * 100).rounded()))%" } ?? "REF")
                         .font(.system(size: 10, weight: .bold))
+                        .monospacedDigit()
                         .foregroundStyle(LensNoteTheme.Colors.textPrimary)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(LensNoteTheme.Colors.primary)
                         .clipShape(Capsule())
                         .offset(x: 4, y: -4)
+                        .animation(.easeOut(duration: 0.3), value: matchScore != nil)
+                        .accessibilityLabel("구도 일치도")
+                        .accessibilityValue(matchScore.map { "\(Int(($0 * 100).rounded()))퍼센트" } ?? "측정 전")
+                        .accessibilityIdentifier("camera.match_score")
                 } else {
                     Circle()
                         .strokeBorder(
@@ -205,6 +213,27 @@ struct CameraLiveStepView: View {
         .buttonStyle(.plain)
         .accessibilityLabel(referenceImage == nil ? "레퍼런스 고르기" : "레퍼런스 교체")
         .accessibilityIdentifier("camera.select_reference")
+    }
+
+    /// 레퍼런스 썸네일 테두리. 일치도 점수가 있으면 점수만큼 차오르는 링 게이지로 바뀐다.
+    @ViewBuilder
+    private var referenceRing: some View {
+        if let matchScore {
+            ZStack {
+                Circle()
+                    .stroke(LensNoteTheme.Colors.primary.opacity(0.25), lineWidth: 3)
+                Circle()
+                    .trim(from: 0, to: CGFloat(max(0, min(1, matchScore))))
+                    .stroke(
+                        LensNoteTheme.Colors.accentCyan,
+                        style: StrokeStyle(lineWidth: 3, lineCap: .round)
+                    )
+                    .rotationEffect(.degrees(-90))
+                    .animation(.easeOut(duration: 0.35), value: matchScore)
+            }
+        } else {
+            Circle().stroke(LensNoteTheme.Colors.primary, lineWidth: 2)
+        }
     }
 
     private var shutterButton: some View {
