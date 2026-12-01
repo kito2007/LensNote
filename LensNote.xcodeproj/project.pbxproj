@@ -7,7 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		4CE77BF02F83E10800196678 /* DeepLabV3.mlmodel in Sources */ = {isa = PBXBuildFile; fileRef = 4CE77BEE2F83E10800196678 /* DeepLabV3.mlmodel */; };
+		4CE77BF02F83E10800196678 /* DeepLabV3.mlpackage in Sources */ = {isa = PBXBuildFile; fileRef = 4CE77BEE2F83E10800196678 /* DeepLabV3.mlpackage */; };
 		4CE77BF12F83E10800196678 /* MobileNetV2.mlmodel in Sources */ = {isa = PBXBuildFile; fileRef = 4CE77BEF2F83E10800196678 /* MobileNetV2.mlmodel */; };
 /* End PBXBuildFile section */
 
@@ -23,7 +23,7 @@
 
 /* Begin PBXFileReference section */
 		4C4FB6FD2EF3CA10007AB71A /* LensNote.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = LensNote.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		4CE77BEE2F83E10800196678 /* DeepLabV3.mlmodel */ = {isa = PBXFileReference; lastKnownFileType = file.mlmodel; path = DeepLabV3.mlmodel; sourceTree = "<group>"; };
+		4CE77BEE2F83E10800196678 /* DeepLabV3.mlpackage */ = {isa = PBXFileReference; lastKnownFileType = folder.mlpackage; path = DeepLabV3.mlpackage; sourceTree = "<group>"; };
 		4CE77BEF2F83E10800196678 /* MobileNetV2.mlmodel */ = {isa = PBXFileReference; lastKnownFileType = file.mlmodel; path = MobileNetV2.mlmodel; sourceTree = "<group>"; };
 		AA00000000000000000000A2 /* LensNoteTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = LensNoteTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -65,7 +65,7 @@
 				4C4FB6FF2EF3CA10007AB71A /* LensNote */,
 				AA00000000000000000000A6 /* LensNoteTests */,
 				4C4FB6FE2EF3CA10007AB71A /* Products */,
-				4CE77BEE2F83E10800196678 /* DeepLabV3.mlmodel */,
+				4CE77BEE2F83E10800196678 /* DeepLabV3.mlpackage */,
 				4CE77BEF2F83E10800196678 /* MobileNetV2.mlmodel */,
 			);
 			sourceTree = "<group>";
@@ -188,7 +188,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				4CE77BF02F83E10800196678 /* DeepLabV3.mlmodel in Sources */,
+				4CE77BF02F83E10800196678 /* DeepLabV3.mlpackage in Sources */,
 				4CE77BF12F83E10800196678 /* MobileNetV2.mlmodel in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
