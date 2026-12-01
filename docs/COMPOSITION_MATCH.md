@@ -70,6 +70,16 @@ floor 0.33 기준 점수 최대 ~46%p 손실. `VNImageRequestHandler`에 `orient
 
 ### 3. 스코어링 패스 지연
 
+**실기기 실측 (2026-12-01, iPhone 16 Pro / iOS 26, DEBUG 빌드, 야외 QA 세션):**
+
+| 지표 | 측정값 (n=120, 60패스 롤링 ×3회 로그) |
+|---|---|
+| p50 | **9.0 ~ 9.2 ms** |
+| p95 | **12.6 ~ 12.8 ms** |
+
+수집: 기기 단독 실행 후 Mac 연결 → `sudo log collect --device-udid … --last 6h` →
+`log show --predicate 'subsystem == "com.PTY.LensNote" AND category == "CompositionMatch"'`.
+
 - macOS(M시리즈) feature print 생성 p50 ≈ **11.3ms** — 참고용.
 - 시뮬레이터/실기기 수치는 `CompositionMatchEngineTests.latencyBenchmark` + 엔진 os_log로 측정.
 - ⚠️ 시뮬레이터 주의(2026-12-01 기록): 이 Mac 환경에서 시뮬레이터의 Vision feature print가
@@ -81,8 +91,8 @@ floor 0.33 기준 점수 최대 ~46%p 손실. `VNImageRequestHandler`에 `orient
 
 | 항목 | 목표 | 상태 |
 |---|---|---|
-| 스코어링 패스 지연 (실기기) | p95 ≤ 20ms | ⬜ 실기기 QA 대기 |
-| 프리뷰 fps | 30fps 무영향 | ⬜ 실기기 QA 대기 |
+| 스코어링 패스 지연 (실기기) | p95 ≤ 20ms | ✅ **p95 12.8ms** (iPhone 16 Pro 실측, 2026-12-01) |
+| 프리뷰 fps | 30fps 무영향 | ⬜ 실기기 QA 체감 확인 대기 |
 | 발열 적응 | serious에서 간격 2.8x, critical 중단 | ✅ 코드 경로 (RealTimeInferenceEngine과 동일 정책) |
 
 실기기 지연 측정: 엔진이 60패스마다 p50/p95를 os_log(`com.PTY.LensNote` / `CompositionMatch`)로
