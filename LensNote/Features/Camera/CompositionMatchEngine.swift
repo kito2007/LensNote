@@ -358,7 +358,9 @@ final class CompositionMatchEngine: @unchecked Sendable {
         if shouldLog, !sorted.isEmpty {
             let p50 = Self.percentile(sorted, 0.5)
             let p95 = Self.percentile(sorted, 0.95)
-            Self.logger.info("CompositionMatch latency p50=\(p50, format: .fixed(precision: 1))ms p95=\(p95, format: .fixed(precision: 1))ms (n=\(sorted.count))")
+            // notice 레벨 — info는 기기 로그 저장소에 영속되지 않아 사후 log collect로 수집 불가.
+            // 야외 QA(기기 단독 실행) 후 Mac에 연결해 수집하는 시나리오를 지원한다.
+            Self.logger.notice("CompositionMatch latency p50=\(p50, format: .fixed(precision: 1))ms p95=\(p95, format: .fixed(precision: 1))ms (n=\(sorted.count))")
             #if DEBUG
             // devicectl --console은 os_log(unified logging)를 못 받고 stdout만 받는다 —
             // 실기기 지연 수집용으로 DEBUG 빌드에서만 stdout에도 남긴다.
