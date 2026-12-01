@@ -25,10 +25,10 @@ Vision의 이미지 임베딩(`VNGenerateImageFeaturePrintRequest`)으로 레퍼
 |---|---|
 | **revision 2 고정** | OS별 기본 revision이 바뀌면 거리 스케일이 달라져 캘리브레이션이 깨짐. revision 1은 iOS 26 시뮬레이터에서 요청 실패 확인 |
 | **셀카 모드 미러 보정 (orientation .upMirrored)** | 전면 카메라 프레임은 미러링(거울 UX)돼 들어옴 → Vision에 `.upMirrored`를 알려 비미러 레퍼런스와 같은 좌표계로 비교 (아래 실측) |
-| **스로틀 0.3s + 발열 적응** | `RealTimeInferenceEngine`과 동일 정책(nominal 1x / fair 1.6x / serious 2.8x / critical 중단). 프리뷰 30fps 경로와 분리 |
+| **스로틀 0.5s + 발열 적응** | `RealTimeInferenceEngine`과 동일 정책(nominal 1x / fair 1.6x / serious 2.8x / critical 중단). 프리뷰 30fps 경로와 분리. 처음 0.3s로 돌렸으나 실기기 QA(2026-12-01)에서 발열 체감 보고 → 0.5s로 완화 |
 | **EMA 스무딩 (α=0.45)** | 점수 깜빡임 방지. 라이브 경로에만 적용, 평가 하니스는 원시값 사용 |
 | **전처리 모드 (none / grayscale)** | feature print는 색/톤에도 민감 → 그레이스케일 정규화를 실험했으나 **분리 마진이 더 나빠 기각, 기본 .none** (아래 실측) |
-| **거리→점수 선형 매핑 (floor=0.33 / ceiling=0.80)** | floor 이하 100%, ceiling 이상 0%. intra 거리 최대값 / inter 거리 평균값으로 캘리브레이션 (아래 실측) |
+| **거리→점수 선형 매핑 (floor=0.37 / ceiling=0.80)** | floor 이하 100%, ceiling 이상 0%. floor는 실기기 핸드헬드 재촬영 쌍 p50으로 캘리브레이션 — 크롭 프록시(0.33)에서 실데이터로 교정 (아래 §1b) |
 
 ## 측정
 
@@ -52,6 +52,24 @@ inter = 서로 다른 장면 쌍(n=253). feature print revision 2 거리.
 swiftc -O tools/match_calibration.swift -o /tmp/match_calibration
 /tmp/match_calibration EvalAssets/references
 ```
+
+### 1b. 실기기 실페어 재캘리브레이션 (2026-12-01 실내 세션)
+
+크롭 프록시(§1)는 "같은 장면 재촬영"의 하한선일 뿐이다 — 실제 핸드헬드 재촬영은 시점·톤이
+달라 거리가 더 크다. 실기기(iPhone 16 Pro)에서 방금 찍은 사진을 레퍼런스로 두고 같은 장면을
+핸드헬드로 재조준한 실페어 분포(n=57, 테더드 콘솔 수집):
+
+| 구간 | 거리 |
+|---|---|
+| 같은 장면 재조준 (n=57) | min 0.280 / **p50 0.372** / p90 0.426 / max 0.615 |
+| 다른 장면 (같은 세션 관측) | **0.87 ~ 1.22** |
+
+- 분리 마진 양호(+0.26) → 매핑 **floor 0.33 → 0.37**(실페어 p50)로 교정: "제대로 조준하면 100%".
+- 크롭 프록시 intra max(0.332)는 실페어 p50과 거의 일치 — 프록시가 하한으로는 유효했음.
+- ⚠️ **야외(저녁) 세션에서는 같은 장면도 점수가 0에 깔리는 문제 보고** — 당시 거리 로그가 없어
+  원인 미확정. 유력 가설: 저조도에서 레퍼런스 사진(나이트모드/HDR 보정으로 밝음)과 라이브
+  프레임(어두운 원본)의 톤 갭. 검증용으로 notice 주기 로그에 d_p50/d_p90를 추가 —
+  다음 야외 사용 후 `log collect`로 분포 확인 예정.
 
 ### 2. 셀카 모드 미러 보정 (2026-12-01 실측)
 
@@ -94,6 +112,7 @@ floor 0.33 기준 점수 최대 ~46%p 손실. `VNImageRequestHandler`에 `orient
 | 스코어링 패스 지연 (실기기) | p95 ≤ 20ms | ✅ **p95 12.8ms** (iPhone 16 Pro 실측, 2026-12-01) |
 | 프리뷰 fps | 30fps 무영향 | ⬜ 실기기 QA 체감 확인 대기 |
 | 발열 적응 | serious에서 간격 2.8x, critical 중단 | ✅ 코드 경로 (RealTimeInferenceEngine과 동일 정책) |
+| 발열 체감 | 장시간 사용 시 과열 없음 | ⚠️ QA에서 발열 보고(세션 초반부터 thermal fair) → 주기 0.3→0.5s 완화. 단, 30fps GPU 프리뷰+듀얼 CoreML(기존 부하) 대비 귀속은 미확정 — notice 로그 thermal 필드로 추적 |
 
 실기기 지연 측정: 엔진이 60패스마다 p50/p95를 os_log(`com.PTY.LensNote` / `CompositionMatch`)로
 남기고, DEBUG 빌드는 같은 내용을 stdout에도 print한다 — `xcrun devicectl device process launch

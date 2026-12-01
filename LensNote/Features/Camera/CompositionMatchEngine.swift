@@ -53,8 +53,9 @@ final class CompositionMatchEngine: @unchecked Sendable {
     private let distanceCeiling: Float
     /// 라이브 점수 EMA 스무딩 계수(새 값 반영 비율). 깜빡임 방지.
     private let emaAlpha: Double = 0.45
-    /// 스로틀 기본 간격. CoreML 듀얼 추론(0.5s)보다 가볍지만 매 프레임 돌릴 필요는 없다.
-    private let baseInterval: TimeInterval = 0.3
+    /// 스로틀 기본 간격. CoreML 듀얼 추론과 같은 0.5s — 0.3s로 돌렸더니 실기기 QA(2026-12-01)에서
+    /// 발열이 체감돼(세션 초반부터 thermal fair 지속) 완화. 점수는 초당 2회 갱신으로 충분.
+    private let baseInterval: TimeInterval = 0.5
     /// 그레이스케일 전처리 시 다운스케일 최대 변 길이(px).
     private static let grayscaleMaxDimension: CGFloat = 360
 
@@ -73,6 +74,9 @@ final class CompositionMatchEngine: @unchecked Sendable {
 
     /// 최근 스코어링 패스들의 지연(ms). p50/p95 산출용 롤링 버퍼.
     private var recentLatencies: [Double] = []
+    /// 최근 패스들의 원시 거리. 실세계 거리 분포를 기기 단독 실행에서도 notice 로그로
+    /// 남겨 사후 log collect로 분석하기 위한 롤링 버퍼 (야외 정확도 이슈 조사, 2026-12-01).
+    private var recentDistances: [Double] = []
     private static let latencyWindow = 120
     /// 이 횟수마다 p50/p95를 로그로 남긴다(실기기 측정 수집용).
     private static let latencyLogEvery = 60
@@ -87,13 +91,16 @@ final class CompositionMatchEngine: @unchecked Sendable {
 
     // MARK: - Init
 
-    /// 기본값 캘리브레이션 (2026-12-01, EvalAssets 23장, macOS 하니스 tools/match_calibration.swift):
-    /// - preprocessing .none — grayscale은 분리 마진이 더 나빠(+0.17 vs +0.27) 기각.
-    /// - floor 0.33 = intra(같은 장면: 88% 크롭+재인코딩 쌍) 거리 최대값.
-    /// - ceiling 0.80 = inter(다른 장면 쌍, n=253) 거리 평균값.
+    /// 기본값 캘리브레이션:
+    /// - preprocessing .none — grayscale은 분리 마진이 더 나빠(+0.17 vs +0.27) 기각
+    ///   (2026-12-01, EvalAssets 23장, macOS 하니스 tools/match_calibration.swift).
+    /// - floor 0.37 = 실기기 핸드헬드 재촬영 쌍 거리 p50 (2026-12-01 실내 세션 n=57:
+    ///   p50 0.372 / p90 0.426 / max 0.615). 크롭 프록시 기반 0.33에서 실데이터로 상향 —
+    ///   "제대로 조준하면 100%"가 나오게. 다른 장면 실측 거리는 ≥0.87이라 마진 유지.
+    /// - ceiling 0.80 = inter(다른 장면 쌍, n=253) 거리 평균값. 실기기 다른 장면 실측(0.87~1.22)과 정합.
     init(
         preprocessing: CompositionMatchPreprocessing = .none,
-        distanceFloor: Float = 0.33,
+        distanceFloor: Float = 0.37,
         distanceCeiling: Float = 0.80
     ) {
         self.preprocessing = preprocessing
@@ -120,6 +127,7 @@ final class CompositionMatchEngine: @unchecked Sendable {
         lock.lock()
         referencePrint = print
         smoothedScore = nil
+        recentDistances.removeAll()   // 거리 분포는 레퍼런스별 — 교체 시 리셋(지연 통계는 유지).
         lock.unlock()
         return true
     }
@@ -128,6 +136,7 @@ final class CompositionMatchEngine: @unchecked Sendable {
         lock.lock()
         referencePrint = nil
         smoothedScore = nil
+        recentDistances.removeAll()
         lock.unlock()
     }
 
@@ -161,7 +170,7 @@ final class CompositionMatchEngine: @unchecked Sendable {
         smoothedScore = smoothed
         lock.unlock()
 
-        recordLatency(raw.latencyMs)
+        recordPass(latencyMs: raw.latencyMs, distance: raw.rawDistance)
 
         #if DEBUG
         // 재캘리브레이션용 패스별 계측(테더드 devicectl --console로 수집) —
@@ -351,15 +360,20 @@ final class CompositionMatchEngine: @unchecked Sendable {
 
     // MARK: - Latency stats
 
-    private func recordLatency(_ ms: Double) {
+    private func recordPass(latencyMs ms: Double, distance: Float) {
         lock.lock()
         recentLatencies.append(ms)
         if recentLatencies.count > Self.latencyWindow {
             recentLatencies.removeFirst(recentLatencies.count - Self.latencyWindow)
         }
+        recentDistances.append(Double(distance))
+        if recentDistances.count > Self.latencyWindow {
+            recentDistances.removeFirst(recentDistances.count - Self.latencyWindow)
+        }
         passCount += 1
         let shouldLog = passCount % Self.latencyLogEvery == 0
         let sorted = shouldLog ? recentLatencies.sorted() : []
+        let sortedDistances = shouldLog ? recentDistances.sorted() : []
         lock.unlock()
 
         if shouldLog, !sorted.isEmpty {
@@ -367,9 +381,12 @@ final class CompositionMatchEngine: @unchecked Sendable {
             let p95 = Self.percentile(sorted, 0.95)
             // notice 레벨 — info는 기기 로그 저장소에 영속되지 않아 사후 log collect로 수집 불가.
             // 야외 QA(기기 단독 실행) 후 Mac에 연결해 수집하는 시나리오를 지원한다.
-            // thermal 단계를 함께 남겨 발열 진행(nominal 0→fair 1→serious 2→critical 3)을 귀속한다.
+            // thermal 단계(nominal 0→fair 1→serious 2→critical 3)와 거리 분포(실세계
+            // 캘리브레이션 검증용)를 함께 남긴다.
             let thermal = ProcessInfo.processInfo.thermalState.rawValue
-            Self.logger.notice("CompositionMatch latency p50=\(p50, format: .fixed(precision: 1))ms p95=\(p95, format: .fixed(precision: 1))ms (n=\(sorted.count)) thermal=\(thermal)")
+            let dP50 = Self.percentile(sortedDistances, 0.5)
+            let dP90 = Self.percentile(sortedDistances, 0.9)
+            Self.logger.notice("CompositionMatch latency p50=\(p50, format: .fixed(precision: 1))ms p95=\(p95, format: .fixed(precision: 1))ms (n=\(sorted.count)) thermal=\(thermal) d_p50=\(dP50, format: .fixed(precision: 3)) d_p90=\(dP90, format: .fixed(precision: 3))")
             #if DEBUG
             // devicectl --console은 os_log(unified logging)를 못 받고 stdout만 받는다 —
             // 실기기 지연 수집용으로 DEBUG 빌드에서만 stdout에도 남긴다.
