@@ -63,6 +63,10 @@ final class CameraViewModel: NSObject, ObservableObject {
     // MARK: - 구도 일치도 (CompositionMatchEngine)
     /// 레퍼런스와 현재 프레임의 구도 일치도 점수 (0~1). 레퍼런스 미설정/계산 전이면 nil.
     @Published private(set) var compositionMatchScore: Double? = nil
+
+    // MARK: - 카메라 방향 (셀카 모드)
+    /// 현재 활성 카메라 위치. 전면이면 프리뷰가 거울처럼 미러링된다.
+    @Published private(set) var cameraPosition: AVCaptureDevice.Position = .back
     /// 직전 프레임의 라이브 코칭 메시지(원본, 디바운스 전). 레퍼런스 미설정 시 nil.
     private var coachingMessage: String? = nil
 
@@ -97,6 +101,8 @@ final class CameraViewModel: NSObject, ObservableObject {
     // 모델 학습/평가를 위한 프레임-가이드 샘플 기록기(JSONL)
     private let guidanceDatasetRecorder = GuidanceDatasetRecorder()
     private nonisolated(unsafe) var photoCaptureContinuation: CheckedContinuation<UIImage?, Never>?
+    // 현재 세션에 연결된 비디오 입력 — 카메라 전환 시 교체. sessionQueue에서만 접근.
+    private nonisolated(unsafe) var currentVideoInput: AVCaptureDeviceInput?
     private var isSessionConfigured = false
     private var isRunning = false
     // 디바운스 후보 문구와 시작 시각
@@ -350,10 +356,13 @@ final class CameraViewModel: NSObject, ObservableObject {
                     AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front),
                     AVCaptureDevice.default(for: .video)
                 ]
+                var selectedPosition: AVCaptureDevice.Position = .back
                 if let device = candidateDevices.compactMap({ $0 }).first,
                    let input = try? AVCaptureDeviceInput(device: device),
                    self.session.canAddInput(input) {
                     self.session.addInput(input)
+                    self.currentVideoInput = input
+                    selectedPosition = device.position
                 } else {
                     Task { @MainActor in
                         self.cameraStatusMessage = "카메라 입력을 구성할 수 없어요. 기기/권한 상태를 확인해주세요."
@@ -382,17 +391,72 @@ final class CameraViewModel: NSObject, ObservableObject {
                     }
                 }
 
-                if let connection = self.videoOutput.connection(with: .video) {
-                    connection.videoOrientation = .portrait
-                }
-
-                if let photoConnection = self.photoOutput.connection(with: .video) {
-                    photoConnection.videoOrientation = .portrait
-                }
+                self.configureVideoConnections(mirrored: selectedPosition == .front)
 
                 self.session.commitConfiguration()
+                let position = selectedPosition
+                Task { @MainActor in self.cameraPosition = position }
                 self.isSessionConfigured = true
                 continuation.resume()
+            }
+        }
+    }
+
+    /// 비디오/사진 연결 설정. 입력 교체(카메라 전환) 후 연결이 재생성되므로 매번 다시 적용한다.
+    /// 전면 카메라면 프리뷰 프레임을 미러링(거울 UX) — captureOutput 소비자(프리뷰 렌더러,
+    /// guidance/추론)는 사용자가 보는 화면과 같은 좌표계를 쓰고, 구도 일치도 엔진만
+    /// orientation 보정(.upMirrored)으로 비미러 레퍼런스와 비교한다.
+    /// 저장 사진(photoOutput)은 iOS 기본 카메라와 동일하게 비미러로 둔다.
+    private nonisolated func configureVideoConnections(mirrored: Bool) {
+        if let connection = videoOutput.connection(with: .video) {
+            connection.videoOrientation = .portrait
+            if connection.isVideoMirroringSupported {
+                connection.automaticallyAdjustsVideoMirroring = false
+                connection.isVideoMirrored = mirrored
+            }
+        }
+        if let photoConnection = photoOutput.connection(with: .video) {
+            photoConnection.videoOrientation = .portrait
+        }
+    }
+
+    /// 전/후면 카메라를 전환한다(셀카 모드). 촬영 중에는 무시.
+    func switchCamera() {
+        guard isSessionConfigured, !isCapturingPhoto else { return }
+        let target: AVCaptureDevice.Position = (cameraPosition == .back) ? .front : .back
+        sessionQueue.async { [weak self] in
+            guard let self else { return }
+            guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: target),
+                  let input = try? AVCaptureDeviceInput(device: device) else {
+                Task { @MainActor in
+                    self.cameraStatusMessage = "해당 방향 카메라를 사용할 수 없어요."
+                }
+                return
+            }
+            self.session.beginConfiguration()
+            let previousInput = self.currentVideoInput
+            if let previousInput {
+                self.session.removeInput(previousInput)
+            }
+            if self.session.canAddInput(input) {
+                self.session.addInput(input)
+                self.currentVideoInput = input
+                self.configureVideoConnections(mirrored: target == .front)
+                self.session.commitConfiguration()
+                Task { @MainActor in
+                    self.cameraPosition = target
+                    self.cameraStatusMessage = nil
+                }
+            } else {
+                // 롤백 — 이전 입력 복원(실패해도 세션 상태는 유지).
+                if let previousInput, self.session.canAddInput(previousInput) {
+                    self.session.addInput(previousInput)
+                    self.configureVideoConnections(mirrored: previousInput.device.position == .front)
+                }
+                self.session.commitConfiguration()
+                Task { @MainActor in
+                    self.cameraStatusMessage = "카메라 전환에 실패했어요."
+                }
             }
         }
     }
@@ -476,7 +540,9 @@ extension CameraViewModel: AVCaptureVideoDataOutputSampleBufferDelegate {
         }
 
         // 구도 일치도 스코어링 (스로틀·발열 적응·EMA 내장 — 레퍼런스 미설정 시 nil 반환)
-        if let match = matchEngine.score(pixelBuffer: pixelBuffer) {
+        // 전면 카메라 프레임은 미러링돼 들어오므로 orientation으로 알려 비미러 레퍼런스와 정합.
+        let matchOrientation: CGImagePropertyOrientation = connection.isVideoMirrored ? .upMirrored : .up
+        if let match = matchEngine.score(pixelBuffer: pixelBuffer, orientation: matchOrientation) {
             Task { @MainActor [weak self] in
                 self?.compositionMatchScore = match.score
             }

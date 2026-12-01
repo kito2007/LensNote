@@ -23,7 +23,8 @@ Vision의 이미지 임베딩(`VNGenerateImageFeaturePrintRequest`)으로 레퍼
 
 | 결정 | 이유 |
 |---|---|
-| **revision 1 고정** | OS별 기본 revision이 바뀌면 거리 스케일이 달라져 캘리브레이션이 깨짐 |
+| **revision 2 고정** | OS별 기본 revision이 바뀌면 거리 스케일이 달라져 캘리브레이션이 깨짐. revision 1은 iOS 26 시뮬레이터에서 요청 실패 확인 |
+| **셀카 모드 미러 보정 (orientation .upMirrored)** | 전면 카메라 프레임은 미러링(거울 UX)돼 들어옴 → Vision에 `.upMirrored`를 알려 비미러 레퍼런스와 같은 좌표계로 비교 (아래 실측) |
 | **스로틀 0.3s + 발열 적응** | `RealTimeInferenceEngine`과 동일 정책(nominal 1x / fair 1.6x / serious 2.8x / critical 중단). 프리뷰 30fps 경로와 분리 |
 | **EMA 스무딩 (α=0.45)** | 점수 깜빡임 방지. 라이브 경로에만 적용, 평가 하니스는 원시값 사용 |
 | **전처리 모드 (none / grayscale)** | feature print는 색/톤에도 민감 → 그레이스케일 정규화를 실험했으나 **분리 마진이 더 나빠 기각, 기본 .none** (아래 실측) |
@@ -52,7 +53,22 @@ swiftc -O tools/match_calibration.swift -o /tmp/match_calibration
 /tmp/match_calibration EvalAssets/references
 ```
 
-### 2. 스코어링 패스 지연
+### 2. 셀카 모드 미러 보정 (2026-12-01 실측)
+
+feature print는 좌우 반전에 불변이 아니다. 전면 카메라(`isVideoMirrored=true`) 프레임을
+보정 없이 비교하면 **미러 자체만으로 거리 0.16~0.22**(최대 0.2157)가 추가된다 —
+floor 0.33 기준 점수 최대 ~46%p 손실. `VNImageRequestHandler`에 `orientation: .upMirrored`를
+넘기면 Vision이 정규화해 **거리 0.0000**(23장 전수, 잔차 없음).
+
+| 입력 | 원본과의 거리 (max, 23장) |
+|---|---|
+| 미러 + `.up` (보정 없음) | 0.2157 |
+| 미러 + `.upMirrored` (채택) | **0.0000** |
+
+- 라이브 경로: `captureOutput`이 `connection.isVideoMirrored`를 보고 orientation을 선택.
+- 재현: `LensNoteTests.mirroredOrientationNormalizes` (Vision 가용 환경), macOS 검증 스크립트는 세션 스크래치 `mirror_check.swift`.
+
+### 3. 스코어링 패스 지연
 
 - macOS(M시리즈) feature print 생성 p50 ≈ **11.3ms** — 참고용.
 - 시뮬레이터/실기기 수치는 `CompositionMatchEngineTests.latencyBenchmark` + 엔진 os_log로 측정.
@@ -70,7 +86,9 @@ swiftc -O tools/match_calibration.swift -o /tmp/match_calibration
 | 발열 적응 | serious에서 간격 2.8x, critical 중단 | ✅ 코드 경로 (RealTimeInferenceEngine과 동일 정책) |
 
 실기기 지연 측정: 엔진이 60패스마다 p50/p95를 os_log(`com.PTY.LensNote` / `CompositionMatch`)로
-남긴다. Xcode 콘솔 또는 Console.app에서 수집.
+남기고, DEBUG 빌드는 같은 내용을 stdout에도 print한다 — `xcrun devicectl device process launch
+--console`은 os_log(unified logging)를 못 받고 stdout만 받기 때문(2026-12-01 확인).
+Xcode 콘솔/Console.app, 또는 devicectl --console로 수집.
 
 ## 한계 / 다음 단계
 

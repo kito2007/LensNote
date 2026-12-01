@@ -135,7 +135,10 @@ final class CompositionMatchEngine: @unchecked Sendable {
 
     /// 라이브 프레임을 스코어링한다(스로틀 + 발열 적응 + EMA 스무딩).
     /// 레퍼런스 미설정 / 스로틀 미도달 / thermal critical / 실패 시 nil.
-    func score(pixelBuffer: CVPixelBuffer) -> CompositionMatchResult? {
+    /// - Parameter orientation: 버퍼의 실제 방향. 전면 카메라(isVideoMirrored=true) 프레임은
+    ///   `.upMirrored`를 넘겨야 Vision이 미러를 정규화해 레퍼런스와 같은 좌표계로 비교한다.
+    ///   macOS 실측(2026-12-01): 미러 보정 시 거리 0.0000, 미보정 시 0.16~0.22 오차.
+    func score(pixelBuffer: CVPixelBuffer, orientation: CGImagePropertyOrientation = .up) -> CompositionMatchResult? {
         guard hasReference else { return nil }
 
         let thermalState = ProcessInfo.processInfo.thermalState
@@ -145,7 +148,7 @@ final class CompositionMatchEngine: @unchecked Sendable {
         guard now.timeIntervalSince(lastRunTime) >= currentInterval(for: thermalState) else { return nil }
         lastRunTime = now
 
-        guard let raw = scoreOnce(pixelBuffer: pixelBuffer) else { return nil }
+        guard let raw = scoreOnce(pixelBuffer: pixelBuffer, orientation: orientation) else { return nil }
 
         // EMA 스무딩 — 라이브 경로에서만 적용(평가 하니스는 scoreNow의 원시값 사용).
         lock.lock()
@@ -164,9 +167,9 @@ final class CompositionMatchEngine: @unchecked Sendable {
     }
 
     /// 스로틀/스무딩 없이 1회 스코어링한다 — 평가 하니스·벤치마크 전용.
-    func scoreNow(pixelBuffer: CVPixelBuffer) -> CompositionMatchResult? {
+    func scoreNow(pixelBuffer: CVPixelBuffer, orientation: CGImagePropertyOrientation = .up) -> CompositionMatchResult? {
         guard hasReference else { return nil }
-        return scoreOnce(pixelBuffer: pixelBuffer)
+        return scoreOnce(pixelBuffer: pixelBuffer, orientation: orientation)
     }
 
     /// 이미지 파일 데이터를 1회 스코어링한다 — 평가 하니스 전용.
@@ -197,7 +200,7 @@ final class CompositionMatchEngine: @unchecked Sendable {
 
     // MARK: - Core pass
 
-    private func scoreOnce(pixelBuffer: CVPixelBuffer) -> CompositionMatchResult? {
+    private func scoreOnce(pixelBuffer: CVPixelBuffer, orientation: CGImagePropertyOrientation) -> CompositionMatchResult? {
         let start = CFAbsoluteTimeGetCurrent()
         let signpostID = OSSignpostID(log: .default)
         os_signpost(.begin, log: .default, name: "CompositionMatchPass", signpostID: signpostID)
@@ -206,10 +209,11 @@ final class CompositionMatchEngine: @unchecked Sendable {
         let livePrint: VNFeaturePrintObservation?
         switch preprocessing {
         case .none:
-            livePrint = featurePrint(fromPixelBuffer: pixelBuffer)
+            livePrint = featurePrint(fromPixelBuffer: pixelBuffer, orientation: orientation)
         case .grayscale:
-            let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
-            livePrint = preprocessedCIImage(ciImage).flatMap { featurePrint(fromPixelBuffer: $0) }
+            // 미러/회전을 픽셀에 먼저 굽고(oriented) 전처리 — 이후 경로는 .up으로 취급.
+            let ciImage = CIImage(cvPixelBuffer: pixelBuffer).oriented(orientation)
+            livePrint = preprocessedCIImage(ciImage).flatMap { featurePrint(fromPixelBuffer: $0, orientation: .up) }
         }
 
         guard let livePrint, let distance = distanceToReference(from: livePrint) else { return nil }
@@ -246,8 +250,11 @@ final class CompositionMatchEngine: @unchecked Sendable {
 
     // MARK: - Feature print generation
 
-    private func featurePrint(fromPixelBuffer pixelBuffer: CVPixelBuffer) -> VNFeaturePrintObservation? {
-        let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, options: [:])
+    private func featurePrint(
+        fromPixelBuffer pixelBuffer: CVPixelBuffer,
+        orientation: CGImagePropertyOrientation = .up
+    ) -> VNFeaturePrintObservation? {
+        let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: orientation, options: [:])
         return performFeaturePrint(with: handler)
     }
 
@@ -274,8 +281,8 @@ final class CompositionMatchEngine: @unchecked Sendable {
         request.imageCropAndScaleOption = .scaleFill
         // 주의: setComputeDevice(.cpu)로 강제하면 시뮬레이터에서 모든 임베딩이 퇴화
         // (모든 이미지 쌍 거리 0)하는 것을 확인(2026-12-01) — 연산 장치는 자동 선택에 맡긴다.
-        // 시뮬레이터에서 "Failed to create espresso context"가 나면 macOS 쪽 시뮬레이터
-        // 접근 권한 문제였다(권한 허용으로 해결).
+        // 시뮬레이터 "Failed to create espresso context"는 이 Mac 환경에서 미해결 —
+        // 테스트는 visionAvailable() 프로브로 스킵하고 캘리브레이션은 macOS 하니스로 수행.
         do {
             try handler.perform([request])
             return request.results?.first as? VNFeaturePrintObservation
@@ -352,6 +359,11 @@ final class CompositionMatchEngine: @unchecked Sendable {
             let p50 = Self.percentile(sorted, 0.5)
             let p95 = Self.percentile(sorted, 0.95)
             Self.logger.info("CompositionMatch latency p50=\(p50, format: .fixed(precision: 1))ms p95=\(p95, format: .fixed(precision: 1))ms (n=\(sorted.count))")
+            #if DEBUG
+            // devicectl --console은 os_log(unified logging)를 못 받고 stdout만 받는다 —
+            // 실기기 지연 수집용으로 DEBUG 빌드에서만 stdout에도 남긴다.
+            print(String(format: "[CompositionMatch] latency p50=%.1fms p95=%.1fms (n=%d)", p50, p95, sorted.count))
+            #endif
         }
     }
 

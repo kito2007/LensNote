@@ -91,7 +91,8 @@ struct CameraView: View {
                             }
                         }
                     },
-                    onTapReference: { activeSetupSheet = .reference }
+                    onTapReference: { activeSetupSheet = .reference },
+                    onSwitchCamera: { viewModel.switchCamera() }
                 )
             case .result:
                 CameraCaptureResultStepView(

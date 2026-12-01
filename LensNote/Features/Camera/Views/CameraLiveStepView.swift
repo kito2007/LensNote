@@ -30,6 +30,8 @@ struct CameraLiveStepView: View {
     let onCapture: () -> Void
     /// 레퍼런스 선택/교체 시트를 연다(이 앱의 출발점).
     var onTapReference: () -> Void = {}
+    /// 전/후면 카메라 전환(셀카 모드). 레퍼런스 좌측 슬롯과 균형을 맞추는 우측 자리에 둔다.
+    var onSwitchCamera: () -> Void = {}
 
     var body: some View {
         ZStack {
@@ -165,9 +167,26 @@ struct CameraLiveStepView: View {
 
             Spacer()
 
-            // 우: 좌측 레퍼런스와 균형을 맞추기 위한 빈 자리(셔터 중앙 정렬).
-            Color.clear.frame(width: 64, height: 64)
+            // 우: 전/후면 전환(셀카 모드). 좌측 레퍼런스와 같은 64pt 슬롯이라 셔터 중앙 유지.
+            switchCameraButton
         }
+    }
+
+    private var switchCameraButton: some View {
+        Button(action: onSwitchCamera) {
+            Image(systemName: "arrow.triangle.2.circlepath.camera")
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(LensNoteTheme.Colors.textPrimary)
+                .frame(width: 48, height: 48)
+                .background(LensNoteTheme.Colors.sideControlBg)
+                .background(.ultraThinMaterial)
+                .clipShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isCapturingPhoto)
+        .frame(width: 64, height: 64)
+        .accessibilityLabel("카메라 전환")
+        .accessibilityIdentifier("camera.switch_camera")
     }
 
     private var referenceControl: some View {

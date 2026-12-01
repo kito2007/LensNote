@@ -97,6 +97,39 @@ struct CompositionMatchEngineTests {
         #expect(result.score > 0.95, "동일 이미지 점수가 낮음: \(result.score) (d=\(result.rawDistance))")
     }
 
+    // MARK: - 셀카 모드: 미러 보정
+
+    /// 전면 카메라 프레임(isVideoMirrored=true, 수평 미러)을 orientation .upMirrored로 넘기면
+    /// Vision이 정규화해 비미러 레퍼런스와 같은 거리가 나와야 한다.
+    /// macOS 실측(2026-12-01): 보정 시 거리 0.0000, 미보정 시 0.16~0.22 잔차.
+    @Test("미러 프레임 + .upMirrored 보정은 원본과 같은 거리")
+    func mirroredOrientationNormalizes() async throws {
+        guard Self.visionAvailable() else {
+            print("[MatchEval] Vision feature print 인프라 불가(espresso) — 스킵")
+            return
+        }
+        let urls = Self.evalImageURLs(limit: 1)
+        guard let url = urls.first, let data = try? Data(contentsOf: url) else {
+            print("[MatchEval] EvalAssets 이미지 없음 — 스킵")
+            return
+        }
+        let engine = CompositionMatchEngine()
+        #expect(engine.setReference(imageData: data))
+
+        let original = try #require(Self.makeCameraLikePixelBuffer(from: data))
+        let mirrored = try #require(Self.makeMirroredPixelBuffer(from: data))
+
+        let baseline = try #require(engine.scoreNow(pixelBuffer: original))
+        let corrected = try #require(engine.scoreNow(pixelBuffer: mirrored, orientation: .upMirrored))
+        let uncorrected = try #require(engine.scoreNow(pixelBuffer: mirrored))
+
+        print("[MatchEval] mirror d: baseline=\(baseline.rawDistance.f1) corrected=\(corrected.rawDistance.f1) uncorrected=\(uncorrected.rawDistance.f1)")
+        #expect(abs(corrected.rawDistance - baseline.rawDistance) < 0.05,
+                "미러 보정 후 거리가 원본과 다름: \(corrected.rawDistance) vs \(baseline.rawDistance)")
+        #expect(uncorrected.rawDistance >= corrected.rawDistance,
+                "보정 없는 미러 거리가 보정보다 작음 — 보정이 무의미해짐")
+    }
+
     // MARK: - 평가: 장면 분리도 리포트 (캘리브레이션 근거)
 
     /// 같은 장면 쌍(원본 vs 88% 크롭+재인코딩)과 다른 장면 쌍의 feature print 거리 분포를
@@ -245,6 +278,20 @@ struct CompositionMatchEngineTests {
         let scaleX = targetW / ciImage.extent.width
         let scaleY = targetH / ciImage.extent.height
         let scaled = ciImage.transformed(by: CGAffineTransform(scaleX: scaleX, y: scaleY))
+        guard let buffer = makePixelBuffer(width: Int(targetW), height: Int(targetH)) else { return nil }
+        CIContext(options: [.useSoftwareRenderer: false]).render(scaled, to: buffer)
+        return buffer
+    }
+
+    /// makeCameraLikePixelBuffer의 수평 미러 버전 — 전면 카메라(isVideoMirrored) 프레임 프록시.
+    private static func makeMirroredPixelBuffer(from data: Data) -> CVPixelBuffer? {
+        guard let ciImage = CIImage(data: data, options: [.applyOrientationProperty: true]) else { return nil }
+        let targetW: CGFloat = 1440, targetH: CGFloat = 1920
+        let scaleX = targetW / ciImage.extent.width
+        let scaleY = targetH / ciImage.extent.height
+        let scaled = ciImage
+            .transformed(by: CGAffineTransform(scaleX: -scaleX, y: scaleY))
+            .transformed(by: CGAffineTransform(translationX: targetW, y: 0))
         guard let buffer = makePixelBuffer(width: Int(targetW), height: Int(targetH)) else { return nil }
         CIContext(options: [.useSoftwareRenderer: false]).render(scaled, to: buffer)
         return buffer
