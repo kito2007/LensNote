@@ -163,6 +163,13 @@ final class CompositionMatchEngine: @unchecked Sendable {
 
         recordLatency(raw.latencyMs)
 
+        #if DEBUG
+        // 재캘리브레이션용 패스별 계측(테더드 devicectl --console로 수집) —
+        // 실세계 거리 분포 + 발열 단계 진행을 함께 남긴다. 스로틀(0.3s+) 주기라 과하지 않음.
+        print(String(format: "[CompositionMatch] d=%.4f score=%.2f ema=%.2f thermal=%d",
+                     raw.rawDistance, raw.score, smoothed, thermalState.rawValue))
+        #endif
+
         return CompositionMatchResult(score: smoothed, rawDistance: raw.rawDistance, latencyMs: raw.latencyMs)
     }
 
@@ -360,7 +367,9 @@ final class CompositionMatchEngine: @unchecked Sendable {
             let p95 = Self.percentile(sorted, 0.95)
             // notice 레벨 — info는 기기 로그 저장소에 영속되지 않아 사후 log collect로 수집 불가.
             // 야외 QA(기기 단독 실행) 후 Mac에 연결해 수집하는 시나리오를 지원한다.
-            Self.logger.notice("CompositionMatch latency p50=\(p50, format: .fixed(precision: 1))ms p95=\(p95, format: .fixed(precision: 1))ms (n=\(sorted.count))")
+            // thermal 단계를 함께 남겨 발열 진행(nominal 0→fair 1→serious 2→critical 3)을 귀속한다.
+            let thermal = ProcessInfo.processInfo.thermalState.rawValue
+            Self.logger.notice("CompositionMatch latency p50=\(p50, format: .fixed(precision: 1))ms p95=\(p95, format: .fixed(precision: 1))ms (n=\(sorted.count)) thermal=\(thermal)")
             #if DEBUG
             // devicectl --console은 os_log(unified logging)를 못 받고 stdout만 받는다 —
             // 실기기 지연 수집용으로 DEBUG 빌드에서만 stdout에도 남긴다.
