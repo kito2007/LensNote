@@ -22,12 +22,16 @@ struct CameraLiveStepView: View {
     var activeGuidanceHint: String? = nil
     /// 사용자가 고른 레퍼런스 이미지. nil이면 "레퍼런스 고르기" 상태.
     var referenceImage: UIImage? = nil
+    /// 레퍼런스와 현재 프레임의 구도 일치도 (0~1). nil이면 게이지를 숨긴다.
+    var matchScore: Double? = nil
 
     /// 카메라 탭을 벗어나 홈으로 복귀(풀스크린 라이브 뷰에는 dock이 없으므로 별도 복귀 경로).
     let onExit: () -> Void
     let onCapture: () -> Void
     /// 레퍼런스 선택/교체 시트를 연다(이 앱의 출발점).
     var onTapReference: () -> Void = {}
+    /// 전/후면 카메라 전환(셀카 모드). 레퍼런스 좌측 슬롯과 균형을 맞추는 우측 자리에 둔다.
+    var onSwitchCamera: () -> Void = {}
 
     var body: some View {
         ZStack {
@@ -163,9 +167,26 @@ struct CameraLiveStepView: View {
 
             Spacer()
 
-            // 우: 좌측 레퍼런스와 균형을 맞추기 위한 빈 자리(셔터 중앙 정렬).
-            Color.clear.frame(width: 64, height: 64)
+            // 우: 전/후면 전환(셀카 모드). 좌측 레퍼런스와 같은 64pt 슬롯이라 셔터 중앙 유지.
+            switchCameraButton
         }
+    }
+
+    private var switchCameraButton: some View {
+        Button(action: onSwitchCamera) {
+            Image(systemName: "arrow.triangle.2.circlepath.camera")
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(LensNoteTheme.Colors.textPrimary)
+                .frame(width: 48, height: 48)
+                .background(LensNoteTheme.Colors.sideControlBg)
+                .background(.ultraThinMaterial)
+                .clipShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isCapturingPhoto)
+        .frame(width: 64, height: 64)
+        .accessibilityLabel("카메라 전환")
+        .accessibilityIdentifier("camera.switch_camera")
     }
 
     private var referenceControl: some View {
@@ -177,16 +198,22 @@ struct CameraLiveStepView: View {
                         .scaledToFill()
                         .frame(width: 64, height: 64)
                         .clipShape(Circle())
-                        .overlay(Circle().stroke(LensNoteTheme.Colors.primary, lineWidth: 2))
+                        .overlay(referenceRing)
 
-                    Text("REF")
+                    // 일치도 점수가 있으면 REF 뱃지 대신 퍼센트를 보여준다.
+                    Text(matchScore.map { "\(Int(($0 * 100).rounded()))%" } ?? "REF")
                         .font(.system(size: 10, weight: .bold))
+                        .monospacedDigit()
                         .foregroundStyle(LensNoteTheme.Colors.textPrimary)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(LensNoteTheme.Colors.primary)
                         .clipShape(Capsule())
                         .offset(x: 4, y: -4)
+                        .animation(.easeOut(duration: 0.3), value: matchScore != nil)
+                        .accessibilityLabel("구도 일치도")
+                        .accessibilityValue(matchScore.map { "\(Int(($0 * 100).rounded()))퍼센트" } ?? "측정 전")
+                        .accessibilityIdentifier("camera.match_score")
                 } else {
                     Circle()
                         .strokeBorder(
@@ -205,6 +232,27 @@ struct CameraLiveStepView: View {
         .buttonStyle(.plain)
         .accessibilityLabel(referenceImage == nil ? "레퍼런스 고르기" : "레퍼런스 교체")
         .accessibilityIdentifier("camera.select_reference")
+    }
+
+    /// 레퍼런스 썸네일 테두리. 일치도 점수가 있으면 점수만큼 차오르는 링 게이지로 바뀐다.
+    @ViewBuilder
+    private var referenceRing: some View {
+        if let matchScore {
+            ZStack {
+                Circle()
+                    .stroke(LensNoteTheme.Colors.primary.opacity(0.25), lineWidth: 3)
+                Circle()
+                    .trim(from: 0, to: CGFloat(max(0, min(1, matchScore))))
+                    .stroke(
+                        LensNoteTheme.Colors.accentCyan,
+                        style: StrokeStyle(lineWidth: 3, lineCap: .round)
+                    )
+                    .rotationEffect(.degrees(-90))
+                    .animation(.easeOut(duration: 0.35), value: matchScore)
+            }
+        } else {
+            Circle().stroke(LensNoteTheme.Colors.primary, lineWidth: 2)
+        }
     }
 
     private var shutterButton: some View {
